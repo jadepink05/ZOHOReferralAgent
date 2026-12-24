@@ -1,0 +1,10 @@
+﻿.env
+.venv/
+__pycache__/
+*.pyc
+test_out.txt
+tools/test_*.txt
+tools/new_org_test.txt
+tools/link_test.py
+share-copy/
+tools/patch_*.py
