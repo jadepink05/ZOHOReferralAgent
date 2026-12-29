@@ -178,7 +178,7 @@ def run_retry(cfg, zoho):
                     updates[F["practice_areas"]] = logic.merge_lines(
                         r.get(F["practice_areas"]), areas)
                 # the owners follow the Deals; refresh_outcomes below syncs them
-                if areas and cfg.partner_fields.get("practice_areas"):
+                if areas and cfg.partner_fields.get("practice_areas") and sides["partner"][1]:
                     _update_partner_areas(zoho, cfg, sides["partner"][1], r, areas)
 
         updates = {k: v for k, v in updates.items() if k}   # drop switched-off fields

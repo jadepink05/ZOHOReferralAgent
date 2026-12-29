@@ -1,4 +1,3 @@
-
 """AI extraction. Only this file knows which model provider is used.
 Providers: openai (direct API), azure (Azure OpenAI), gemini.
 """
@@ -15,6 +14,11 @@ Rules:
 - Incoming: a third party refers a client to the firm.
 - Outgoing: The firm introduces its client to an external partner.
 - Return one item per referred client. If the email is not a referral, return an empty list.
+- If the email introduces or refers a person or firm as a prospective client (someone who
+  needs the firm's services) but does not say who referred them, still return the item:
+  direction "Incoming", the client fields filled, and partner_name, partner_email and
+  partner_organisation null. Never invent a partner, and never make a staff member the
+  partner. Return nothing when no client is being introduced.
 - The partner is the person or firm making the referral (Incoming) or receiving it (Outgoing).
 - Firm and affiliate staff are never the partner or the client.
 - The header has a "Sender type" line, set by the system (trust it):

@@ -161,6 +161,7 @@ class Config:
     deal_days_before: int = 3
     deal_days_after: int = 90
     duplicate_window_days: int = 14   # same partner + same client inside this is one referral
+    allow_missing_partner: bool = True  # save an Incoming referral whose partner is not named
     lookback_minutes: int = 60
     max_body_chars: int = 20000
 
@@ -220,6 +221,8 @@ class Config:
             deal_days_before=int(g("DEAL_DAYS_BEFORE", "3")),
             deal_days_after=int(g("DEAL_DAYS_AFTER", "90")),
             duplicate_window_days=int(g("DUPLICATE_WINDOW_DAYS", "14")),
+            allow_missing_partner=g("ALLOW_MISSING_PARTNER", "true").strip().lower()
+            not in ("false", "0", "no", "off"),
             lookback_minutes=int(g("LOOKBACK_MINUTES", "60")),
         )
 

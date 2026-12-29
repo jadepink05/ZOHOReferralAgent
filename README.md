@@ -18,6 +18,7 @@ Runs as a Docker container (Azure Container Apps Jobs).
 | Firm owners (several allowed) | Internal From person, plus every owner the AI finds named in the email (email must appear in the email, or name must exactly match one active Zoho user). If nobody is found: first internal To, then Cc, person who is a Zoho user. Once Deals are linked, the Referral owners are the Deals' owners (field(s) in ZOHO_DEAL_FIELD_OWNERS) and nothing else, so a Referral has more than one owner only when it has more than one Deal; the From person stays only if no Deal has an owner. Written to Referral owners as a multi-user list; the record owner gets the first. The deal tracker address and the alias mailbox are never owners. |
 | The same referral again | The same partner referring the same client again inside DUPLICATE_WINDOW_DAYS (default 14) is one Referral, whatever the conversation, so a resend or two staff forwarding the same email do not create a second one. The stored key is the partner and client identity plus the first Referral Date. |
 | Staff writing the email themselves | Still a referral when the body names both a partner (an email, or a name with an organisation) and a client. If the body names a client but no partner, it is skipped with the reason `partner or client missing`, because staff are never the partner. |
+| A client with no partner named | When staff introduce a client and no partner is named (for example "please get in touch with Asha B"), an Incoming Referral is still saved. The partner fields stay empty and the name reads "(partner not named)". Nothing is created in Referring Partners. If a later email names the partner for the same client inside DUPLICATE_WINDOW_DAYS, that partner is filled into this Referral instead of a second one being created. Set ALLOW_MISSING_PARTNER=false to skip these emails instead. Outgoing referrals and emails with no client are always skipped. |
 | A Deal for the client | Linked when the client Contact matches (Account-only matches need the same Deal Owner as the From person), created in the date window, and not already linked. A Deal with the same owner is preferred. |
 
 ## How each field is filled
@@ -106,7 +107,7 @@ OUTCOME_NOT_TRACKED and must exist in the Zoho Outcome dropdown (`check_zoho.py`
 | AI, Gemini | AI_PROVIDER=gemini, GEMINI_API_KEY, GEMINI_MODEL |
 | Mailbox | GRAPH_TENANT_ID, GRAPH_CLIENT_ID, GRAPH_CLIENT_SECRET, REFERRAL_MAILBOX |
 | Deals (read only) | ZOHO_DEAL_FIELD_PRACTICE_AREAS, ZOHO_DEAL_FIELD_OWNERS (comma separated user field API names, default Owner) |
-| Tuning | INTERNAL_DOMAINS, DEAL_TRACKER_ADDRESSES, DEAL_DAYS_BEFORE, DEAL_DAYS_AFTER, DUPLICATE_WINDOW_DAYS, LOOKBACK_MINUTES |
+| Tuning | INTERNAL_DOMAINS, DEAL_TRACKER_ADDRESSES, DEAL_DAYS_BEFORE, DEAL_DAYS_AFTER, DUPLICATE_WINDOW_DAYS, ALLOW_MISSING_PARTNER, LOOKBACK_MINUTES |
 | Outcome | WON_DEAL_STAGES, LOST_DEAL_STAGES, MIXED_DEAL_OUTCOME (won, lost or open), OUTCOME_OPEN, OUTCOME_CONVERTED, OUTCOME_LOST, OUTCOME_NOT_TRACKED |
 | Linking modules | ZOHO_DEAL_LINKING_MODULE, ZOHO_DEAL_CHILD_LOOKUP, ZOHO_DEAL_LINK_PARENT_LOOKUP, ZOHO_PARTNER_LINK_PARTNER_LOOKUP, ZOHO_PARTNER_FIELD_REFERRALS_RELATED_LIST (differ per org; read them from Zoho's field metadata) |
 

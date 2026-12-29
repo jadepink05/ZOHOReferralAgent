@@ -77,5 +77,26 @@ class RetryQueryTests(unittest.TestCase):
         self.assertEqual(z.referrals_needing_links("2026-09-22")[0][OWNER], [])
 
 
+    def test_a_client_is_looked_up_by_contact_and_by_unmatched_email_in_separate_queries(self):
+        z = make([], {})
+        self.assertIsNone(z.find_recent_referral_for_client("C9", "a@x.com", "2026-11-06"))
+        self.assertEqual(len(z.queries), 2)
+        self.assertIn(f"{F['client_contact']} = 'C9'", z.queries[0])
+        self.assertIn(f"{F['client_email_u']} = 'a@x.com'", z.queries[1])
+        for q in z.queries:
+            self.assertIn(f"{F['date']} >= '2026-11-06'", q)
+            self.assertNotIn(" or ", q)
+
+    def test_a_client_with_neither_contact_nor_email_runs_no_query(self):
+        z = make([], {})
+        self.assertIsNone(z.find_recent_referral_for_client(None, None, "2026-11-06"))
+        self.assertEqual(z.queries, [])
+
+    def test_the_first_matching_query_wins(self):
+        z = make([{"id": "R7"}], {})
+        self.assertEqual(z.find_recent_referral_for_client("C9", "a@x.com", "2026-11-06"), {"id": "R7"})
+        self.assertEqual(len(z.queries), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

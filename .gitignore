@@ -8,3 +8,4 @@ tools/new_org_test.txt
 tools/link_test.py
 share-copy/
 tools/patch_*.py
+tools/t[0-9]*.txt

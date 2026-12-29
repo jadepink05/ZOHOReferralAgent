@@ -41,6 +41,7 @@ class FakeZoho:
         self.fail_stats = False
         self.by_outcome = {}      # outcome value -> list of {"id", Outcome} rows
         self.r_owners = {}        # referral id -> owner entries as Zoho returns them
+        self.client_recent = {}   # client Contact id or email -> referral id
 
     def partner_referral_ids(self, pid):
         if self.fail_stats:
@@ -59,6 +60,12 @@ class FakeZoho:
     def find_recent_referral(self, base, since):
         self.recent_since.append(since)
         return {"id": self.recent[base]} if base in self.recent else None
+    def find_recent_referral_for_client(self, contact_id, email, since):
+        self.recent_since.append(since)
+        for k in (contact_id, email):
+            if k and k in self.client_recent:
+                return {"id": self.client_recent[k]}
+        return None
     def find_contact_by_email(self, e): return self.contacts.get(e)
     def find_account_by_name(self, name): return self.accounts.get(name)
     def deals_for_contact(self, cid): return self.deals.get(cid, [])
@@ -376,6 +383,12 @@ class ProcessorTests(unittest.TestCase):
 
     def test_internal_person_returned_as_partner_is_dropped(self):
         res = self.run_one([item(partner_name="Priya", partner_email="priya@firm.example")])
+        self.assertEqual(res[0]["status"], "saved")              # no partner named, client is
+        self.assertTrue(res[0]["partner_missing"])
+        self.assertNotIn(F["partner_contact_u"], self.z.saved[0])
+        self.z.saved.clear()
+        res = self.run_one([item(partner_name="Priya", partner_email="priya@firm.example")],
+                           cfg=Config(allow_missing_partner=False))
         self.assertEqual(res[0]["status"], "skipped")
 
     def test_tracker_or_mailbox_returned_as_client_is_dropped_even_if_not_internal_domain(self):
@@ -600,7 +613,7 @@ class ProcessorTests(unittest.TestCase):
         self.run_one([item()])
         key = self.z.saved[0][F["source_key"]]
         self.assertRegex(key, r"^[0-9a-f]{64}-2026-11-20$")
-        self.assertEqual(self.z.recent_since, ["2026-11-06"])          # 14 days before 20 Nov
+        self.assertEqual(set(self.z.recent_since), {"2026-11-06"})     # 14 days before 20 Nov
 
     def test_another_client_from_the_same_partner_is_a_separate_referral(self):
         self.run_one([item()])
@@ -1078,3 +1091,114 @@ class OutcomeTests(unittest.TestCase):
         p.process_message(msg(BODY))
         self.assertEqual(z.saved[0][F["outcome"]], "Open")
         self.assertEqual(z.saved[1][F["outcome"]], "Not Tracked")
+
+
+NAMAN = "I would like to introduce Asha B (extpartner@gmail.example) of Orion Advisory for a data privacy review."
+
+
+def client_only(**kw):
+    base = dict(partner_name=None, partner_email=None, partner_organisation=None,
+                client_name="Asha B", client_email="extpartner@gmail.example",
+                client_organisation="Orion Advisory")
+    base.update(kw)
+    return item(**base)
+
+
+class MissingPartnerTests(unittest.TestCase):
+    """A client introduced by staff with no partner named is saved for a person to complete."""
+    BLANK = logic.base_key("Incoming", "", "e:extpartner@gmail.example")
+
+    def setUp(self):
+        self.z = FakeZoho()
+        self.z.users = {"priya@firm.example": "U1"}
+
+    def run_one(self, items, m=None, cfg=None):
+        p = Processor(cfg or CFG, self.z, lambda text: {"referrals": items})
+        return p.process_message(m or msg(NAMAN))
+
+    def test_a_client_introduced_without_a_partner_is_saved_with_the_partner_blank(self):
+        res = self.run_one([client_only()])
+        self.assertEqual(res[0]["status"], "saved")
+        self.assertTrue(res[0]["partner_missing"])
+        f = self.z.saved[0]
+        self.assertEqual(f[F["client_email_u"]], "extpartner@gmail.example")
+        self.assertEqual(f[F["client_contact_u"]], "Asha B")
+        self.assertEqual(f[F["client_org_u"]], "Orion Advisory")
+        for k in ("partner_contact", "partner_contact_u", "partner_email_u", "partner_org_u",
+                  "partner_account"):
+            self.assertNotIn(F[k], f)
+        self.assertEqual(f[F["name"]], "Incoming | (partner not named) \u2192 Orion Advisory | Nov 2026")
+        self.assertRegex(f[F["source_key"]], r"^[0-9a-f]{64}-2026-11-20$")
+        owners_ok(self, f, ["U1"])                                  # the staff From person
+        self.assertEqual(self.z.created_partners, [])               # no partner to create
+        self.assertEqual(self.z.partner_links, [])
+
+    def test_the_setting_turns_it_off(self):
+        res = self.run_one([client_only()], cfg=Config(allow_missing_partner=False))
+        self.assertEqual(res[0]["status"], "skipped")
+        self.assertEqual(self.z.saved, [])
+
+    def test_the_setting_defaults_on_and_reads_the_environment(self):
+        import os
+        from unittest import mock
+        self.assertTrue(Config().allow_missing_partner)
+        for value, expected in (("false", False), ("0", False), ("true", True), ("", True)):
+            with mock.patch.dict(os.environ, {"ALLOW_MISSING_PARTNER": value}):
+                self.assertEqual(Config.from_env().allow_missing_partner, expected, value)
+
+    def test_an_outgoing_referral_still_needs_a_partner(self):
+        res = self.run_one([client_only(direction="Outgoing")])
+        self.assertEqual(res[0]["status"], "skipped")
+
+    def test_no_client_is_still_skipped(self):
+        res = self.run_one([client_only(client_name=None, client_email=None,
+                                        client_organisation=None)])
+        self.assertEqual(res[0]["status"], "skipped")
+        self.assertEqual(self.z.saved, [])
+
+    def test_the_same_client_again_without_a_partner_is_one_referral(self):
+        self.z.recent[self.BLANK] = "R-blank"
+        res = self.run_one([client_only()])
+        self.assertEqual(res[0], {"status": "exists", "id": "R-blank"})
+        self.assertEqual(self.z.saved, [])
+
+    def test_a_referral_for_this_client_with_a_partner_already_exists(self):
+        self.z.client_recent["extpartner@gmail.example"] = "R-named"
+        res = self.run_one([client_only()])
+        self.assertEqual(res[0], {"status": "exists", "id": "R-named"})
+        self.assertEqual(self.z.saved, [])
+
+    def test_a_matched_contact_is_used_to_find_the_existing_referral(self):
+        self.z.contacts = {"extpartner@gmail.example": {"id": "C9", "Account_Name": {"id": "A9", "name": "Orion Advisory"}}}
+        self.z.client_recent["C9"] = "R-named"
+        res = self.run_one([client_only()])
+        self.assertEqual(res[0]["id"], "R-named")
+
+    def test_a_later_email_naming_the_partner_fills_the_blank_instead_of_adding_a_second(self):
+        self.z.recent[self.BLANK] = "R-blank"
+        body = BODY.replace("Client Meera Shah meera@xyz.com of XYZ Pvt Ltd.",
+                            "Client Asha B extpartner@gmail.example of Orion Advisory.")
+        res = self.run_one([item(client_name="Asha B", client_email="extpartner@gmail.example",
+                                 client_organisation="Orion Advisory")], msg(body))
+        self.assertEqual(res[0]["status"], "updated")
+        self.assertEqual(res[0]["id"], "R-blank")
+        self.assertEqual(self.z.saved, [])                          # no second referral
+        rid, upd = self.z.updates[0]
+        self.assertEqual(rid, "R-blank")
+        base = logic.base_key("Incoming", "e:rahul@abclegal.com", "e:extpartner@gmail.example")
+        self.assertEqual(upd[F["source_key"]], f"{base}-2026-11-20")
+        self.assertEqual(upd[F["name"]], "Incoming | ABC Legal \u2192 Orion Advisory | Nov 2026")
+        self.assertEqual(upd[F["partner_contact_u"]], "Rahul Sharma")
+        self.assertEqual(upd[F["partner_email_u"]], "rahul@abclegal.com")
+        self.assertEqual(len(self.z.created_partners), 1)           # the Referring Partner
+        self.assertEqual(self.z.partner_links, [("p1", "R-blank")])
+
+    def test_the_old_cases_are_unchanged_a_named_partner_makes_a_normal_referral(self):
+        res = self.run_one([item()], msg(BODY))
+        self.assertEqual(res[0]["status"], "saved")
+        self.assertNotIn("partner_missing", res[0])
+        self.assertEqual(len(self.z.created_partners), 1)
+
+    def test_the_prompt_tells_the_ai_to_return_a_client_with_no_partner(self):
+        from referral_agent import ai
+        self.assertIn("does not say who referred them", ai.SYSTEM_PROMPT)

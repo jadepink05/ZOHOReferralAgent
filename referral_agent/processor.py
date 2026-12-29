@@ -168,12 +168,17 @@ class Processor:
             p_email, p_name, p_org = self._side_from_ai(item, "partner", text)
         c_email, c_name, c_org = self._side_from_ai(item, "client", text)
 
-        if not (p_email or p_name) or not (c_email or c_name):
+        partner_known = bool(p_email or p_name)
+        if not (c_email or c_name):
+            return {"status": "skipped", "reason": "partner or client missing"}
+        # A client introduced without a named partner is still saved (Incoming only), so a
+        # person can complete it. ALLOW_MISSING_PARTNER=false skips these instead.
+        if not partner_known and not (cfg.allow_missing_partner and direction == "Incoming"):
             return {"status": "skipped", "reason": "partner or client missing"}
         if p_email and p_email == c_email:
             return {"status": "skipped", "reason": "partner and client are the same person"}
 
-        p_id = logic.identity(p_email, p_name, p_org)
+        p_id = logic.identity(p_email, p_name, p_org) if partner_known else ""
         c_id = logic.identity(c_email, c_name, c_org)
         legacy_key = logic.build_source_key(direction, p_id, c_id, msg["conversation_id"])
         if self.zoho.find_referral_by_key(legacy_key):
@@ -187,9 +192,27 @@ class Processor:
         # two staff forwarding the same email) is one referral, whatever the conversation.
         base = logic.base_key(direction, p_id, c_id)
         since = (ref_date - timedelta(days=cfg.duplicate_window_days)).isoformat()
-        dup = self.zoho.find_recent_referral(base, since)
+        client = None
+        if partner_known:
+            dup = self.zoho.find_recent_referral(base, since)
+        else:
+            # no partner to compare, so any recent referral for this client (whoever the
+            # partner is) is this one
+            client = self._resolve(c_email, c_org)
+            dup = (self.zoho.find_recent_referral_for_client(
+                       (client["contact"] or {}).get("id"), c_email, since)
+                   or self.zoho.find_recent_referral(base, since))
         if dup:
             return {"status": "exists", "id": dup.get("id")}
+
+        if partner_known:
+            # an earlier email introduced this client without a partner: fill the partner in
+            # on that referral instead of creating a second one
+            blank = self.zoho.find_recent_referral(logic.base_key(direction, "", c_id), since)
+            if blank:
+                return self._fill_blank_partner(
+                    blank["id"], msg, item, text, base, ref_date,
+                    (p_email, p_name, p_org), (c_email, c_name, c_org))
         key = f"{base}-{ref_date.isoformat()}"
 
         email_owner_ids = self._owner_user_ids(msg, item, text)
@@ -206,9 +229,10 @@ class Processor:
         }
         self._set(fields, "tracker_marked", tracked)
 
-        partner = self._resolve(p_email, p_org)
-        client = self._resolve(c_email, c_org)
-        p_label = self._apply_side(fields, partner, "partner", p_name, p_email, p_org)
+        partner = self._resolve(p_email, p_org) if partner_known else None
+        client = client or self._resolve(c_email, c_org)
+        p_label = (self._apply_side(fields, partner, "partner", p_name, p_email, p_org)
+                   if partner_known else "(partner not named)")
         c_label = self._apply_side(fields, client, "client", c_name, c_email, c_org)
         fields[F["name"]] = logic.build_referral_name(
             direction, p_label or p_name or p_email, c_label or c_name or c_email, ref_date)
@@ -240,17 +264,47 @@ class Processor:
         saved["owner_ids"] = owner_ids
         saved["deal_tracker_marked"] = tracked
         saved["deal_ids"] = [d["id"] for d in deals]
+        if partner_known:
+            self._attach_partner(saved, partner, p_name, p_email, p_org,
+                                 owner_ids[0] if owner_ids else None, areas)
+        else:
+            saved["partner_missing"] = True
+        return {"status": "saved", **saved}
+
+    def _attach_partner(self, saved, partner, p_name, p_email, p_org, owner_id, areas):
+        """Create or find the Referring Partner, link it and refresh its summary. A failure
+        here never fails the referral, which is already saved."""
         try:
             partner_id, action = self._ensure_referring_partner(
-                partner, p_name, p_email, p_org, owner_ids[0] if owner_ids else None, areas)
+                partner, p_name, p_email, p_org, owner_id, areas)
             self.zoho.link_referring_partner_to_referral(partner_id, saved["id"])
             saved["referring_partner_id"] = partner_id
             saved["referring_partner_action"] = action
             self._refresh_stats(partner_id, saved)
-        except Exception as exc:  # the referral itself is already saved
+        except Exception as exc:
             log.exception("Referring Partner step failed for referral %s", saved["id"])
             saved["referring_partner_error"] = str(exc)
-        return {"status": "saved", **saved}
+
+    def _fill_blank_partner(self, referral_id, msg, item, text, base, ref_date,
+                            partner_info, client_info):
+        """A referral saved without a partner gets its partner from this email."""
+        F = self.cfg.fields
+        p_email, p_name, p_org = partner_info
+        c_email, c_name, c_org = client_info
+        partner = self._resolve(p_email, p_org)
+        client = self._resolve(c_email, c_org)
+        direction = item.get("direction")
+        upd = {F["source_key"]: f"{base}-{ref_date.isoformat()}"}
+        p_label = self._apply_side(upd, partner, "partner", p_name, p_email, p_org)
+        c_label = client["account_name"] or c_org
+        upd[F["name"]] = logic.build_referral_name(
+            direction, p_label or p_name or p_email, c_label or c_name or c_email, ref_date)
+        self.zoho.update_referral(referral_id, upd)
+        saved = {"id": referral_id, "action": "partner filled", "partner_filled": True}
+        owner_ids = self._owner_user_ids(msg, item, text)
+        self._attach_partner(saved, partner, p_name, p_email, p_org,
+                             owner_ids[0] if owner_ids else None, [])
+        return {"status": "updated", **saved}
 
     def _refresh_stats(self, partner_id, saved):
         """Update the partner's summary fields; a failure never fails the referral."""

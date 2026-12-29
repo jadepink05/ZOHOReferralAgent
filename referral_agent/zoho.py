@@ -180,6 +180,24 @@ class Zoho:
         rows = self.coql(q)
         return rows[0] if rows else None
 
+    def find_recent_referral_for_client(self, contact_id, email, since):
+        """Any referral for this client (matched Contact, or the unmatched email) dated on
+        or after `since`, whoever the partner is. One simple query per condition, because
+        COQL rejected an `or` across these fields."""
+        F = self._f
+        conds = []
+        if contact_id and F.get("client_contact"):
+            conds.append(f"{F['client_contact']} = '{esc_coql(contact_id)}'")
+        if email and F.get("client_email_u"):
+            conds.append(f"{F['client_email_u']} = '{esc_coql(email)}'")
+        for c in conds:
+            q = (f"select id from {self._m} where (({c}) and "
+                 f"({F['date']} >= '{esc_coql(since)}')) limit 1")
+            rows = self.coql(q)
+            if rows:
+                return rows[0]
+        return None
+
     def deal_is_linked(self, deal_id):
         q = (f"select id from {self.cfg.deal_linking_module} "
              f"where {self.cfg.deal_child_lookup} = "
